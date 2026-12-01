@@ -32,6 +32,34 @@
   const composer = new THREE.EffectComposer(renderer, new THREE.WebGLRenderTarget(16, 16, { type: THREE.HalfFloatType }));
   composer.addPass(new THREE.RenderPass(scene, camera));
   const bloom = new THREE.UnrealBloomPass(new THREE.Vector2(16, 16), .85, .6, .86); composer.addPass(bloom);
+  // 後製：曲速放射模糊、色散、換頁衝擊波、暗角、底片顆粒
+  const fx = new THREE.ShaderPass({
+    uniforms: { tDiffuse: { value: null }, uWarp: { value: 0 }, uShock: { value: 9 }, uShockA: { value: 0 }, uSC: { value: new THREE.Vector2(.5, .5) }, uTime: { value: 0 }, uAspect: { value: 16 / 9 } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float uWarp, uShock, uShockA, uTime, uAspect; uniform vec2 uSC; varying vec2 vUv;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main(){
+        vec2 uv = vUv, c = uv - .5;
+        vec2 d = (uv - uSC) * vec2(uAspect, 1.0); float r = length(d);
+        float ring = exp(-pow((r - uShock) / .07, 2.0)) * uShockA;              // 衝擊波
+        uv -= normalize(d + 1e-5) / vec2(uAspect, 1.0) * ring * .028;
+        float ca = .0012 + uWarp * .012 + ring * .01;
+        vec3 col;
+        if (uWarp > .03) { col = vec3(0.0); for (int i = 0; i < 10; i++){ float f = float(i) / 9.0; vec2 q = uv - c * f * uWarp * .09;
+            col += vec3(texture2D(tDiffuse, q + c * ca).r, texture2D(tDiffuse, q).g, texture2D(tDiffuse, q - c * ca).b); } col /= 10.0; }
+        else col = vec3(texture2D(tDiffuse, uv + c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - c * ca).b);
+        col += vec3(.55, .75, 1.0) * ring * .12;
+        col *= 1.0 - .32 * pow(length(c * vec2(1.0, .9)) * 1.35, 2.6);
+        col += (hash(vUv * 917.0 + fract(uTime * 7.3)) - .5) * .022;
+        gl_FragColor = vec4(col, 1.0);
+      }` });
+  composer.addPass(fx);
+  let shockT0 = -1e9;
+  function shock(x, y) { shockT0 = performance.now(); fx.uniforms.uSC.value.set(x === undefined ? .5 : x, y === undefined ? .5 : y); }
+  function updateFX(now, dt) {
+    const k = (now - shockT0) / 1000; fx.uniforms.uShock.value = k * 1.25; fx.uniforms.uShockA.value = k < 1.3 ? (1 - k / 1.3) * Math.min(1, k * 8) : 0;
+    fx.uniforms.uWarp.value = Math.min(1, warp * .9); fx.uniforms.uTime.value = now / 1000;
+  }
   const uScale = { value: 89 };
 
   // ---------- 貼圖 ----------
@@ -97,53 +125,35 @@
     sg.attributes.position.needsUpdate = true; sg.attributes.color.needsUpdate = true;
   }
 
-  // ---------- 星雲背景（流動雲氣，低解析度渲染再放大，柔和不刺眼） ----------
-  const NEBS = {
-    common: { c: ['#241a5c', '#7a5cff', '#d8c8ff'], s: [0, 0, 2.5, .4], st: [1, 1] },
-    liz:    { c: ['#3d0c45', '#c83cb8', '#ffb4ee'], s: [13.1, 4.2, 2.3, -.3], st: [1, .8] },
-    dianne: { c: ['#3d1604', '#d8741e', '#ffd88a'], s: [3.3, 21.7, 2.0, 0], st: [1, 1.15] },
-    bella:  { c: ['#33050a', '#c8263a', '#ff9c9c'], s: [31, 7, 2.4, .55], st: [1, .55] },
-    sarah:  { c: ['#03183a', '#1a9ad0', '#8cffe6'], s: [7, 41, 2.2, -.15], st: [1, .7] },
-    peggy:  { c: ['#082610', '#3fb86a', '#e6ff8c'], s: [51, 17, 2.0, 0], st: [.6, 1] },
-  };
-  const nbU = { uTime: { value: 0 }, uMix: { value: 1 }, uBright: { value: .9 }, uAspect: { value: 16 / 9 },
-    uC0A: { value: C('#000') }, uC1A: { value: C('#000') }, uC2A: { value: C('#000') }, uSA: { value: new THREE.Vector4() }, uStA: { value: new THREE.Vector2(1, 1) },
-    uC0B: { value: C('#000') }, uC1B: { value: C('#000') }, uC2B: { value: C('#000') }, uSB: { value: new THREE.Vector4() }, uStB: { value: new THREE.Vector2(1, 1) } };
-  const nbScene = new THREE.Scene(), nbCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  nbScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: nbU, depthWrite: false,
-    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
-    fragmentShader: `uniform float uTime, uMix, uBright, uAspect; uniform vec3 uC0A, uC1A, uC2A, uC0B, uC1B, uC2B; uniform vec4 uSA, uSB; uniform vec2 uStA, uStB; varying vec2 vUv;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
-      float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
-      float fbm(vec2 p){ float v = 0.0, a = .5; mat2 m = mat2(1.6, 1.2, -1.2, 1.6); for (int i = 0; i < 5; i++){ v += a*n(p); p = m*p; a *= .5; } return v; }
-      vec3 neb(vec3 c0, vec3 c1, vec3 c2, vec4 S, vec2 st){
-        vec2 p = (vUv - .5) * vec2(uAspect, 1.0); float cr = cos(S.w), sr = sin(S.w); p = mat2(cr, -sr, sr, cr) * p; p = p * S.z * st + S.xy;
-        float t = uTime * .012;
-        vec2 q = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(5.2, 1.3) - t));
-        vec2 r = vec2(fbm(p + 3.2*q + vec2(1.7, 9.2) + t*.7), fbm(p + 3.2*q + vec2(8.3, 2.8) - t*.5));
-        float f = fbm(p + 3.0*r);
-        float fil = 1.0 - abs(2.0*fbm(p*1.8 + 2.4*r + 3.0) - 1.0); fil = pow(fil, 7.0);    // 細絲狀亮紋
-        float dens = smoothstep(.38, .9, f);
-        float dust = smoothstep(.5, .78, fbm(p*1.4 + r*1.6 + 11.0));                     // 暗色塵埃帶
-        vec3 col = c0 * smoothstep(.2, .8, f) * .9 + c1 * dens * .7 + c2 * fil * dens * .8 + c2 * pow(dens, 3.0) * .18;
-        return col * (1.0 - dust * .7);
-      }
+  // ---------- 星雲背景（體積光線行進預先算成貼圖，之後只做緩慢漂移與交叉淡化） ----------
+  const nebTex = {}, nebJobs = [];
+  function nebSize() { const pr = Math.min(devicePixelRatio || 1, 1.5); const w = Math.min(1600, Math.round(innerWidth * pr * .8)); return [Math.max(640, w), Math.max(360, Math.round(Math.max(640, w) * 9 / 16))]; }
+  function nebGet(k, now) {      // now=true：立即算完
+    let j = nebTex[k]; if (!j) { const [w, h] = nebSize(); j = nebTex[k] = window.VYNebula.make(renderer, k, w, h, 6); nebJobs.push(j); }
+    if (now) j.finish(); return j;
+  }
+  const bgU = { tA: { value: null }, tB: { value: null }, uMix: { value: 1 }, uBright: { value: .9 }, uOff: { value: new THREE.Vector2() }, uZoom: { value: 1 }, uWarp: { value: 0 }, uAspect: { value: 16 / 9 } };
+  const bgMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ uniforms: bgU, depthTest: false, depthWrite: false,
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, .99999, 1.0); }`,
+    fragmentShader: `uniform sampler2D tA, tB; uniform float uMix, uBright, uZoom, uWarp, uAspect; uniform vec2 uOff; varying vec2 vUv;
+      vec3 S(vec2 uv){ vec3 b = texture2D(tB, uv).rgb; if (uMix > .999) return b; vec3 a = texture2D(tA, uv).rgb;
+        float m = smoothstep(0.0, 1.0, uMix * 1.5 - length((uv - .5) * vec2(uAspect, 1.0)) * .35); return mix(a, b, m); }
       void main(){
-        vec3 col = neb(uC0B, uC1B, uC2B, uSB, uStB);
-        if (uMix < .999) col = mix(neb(uC0A, uC1A, uC2A, uSA, uStA), col, smoothstep(0.0, 1.0, uMix));
-        col *= smoothstep(1.3, .3, length((vUv - .5) * vec2(1.25, 1.0))) * uBright;
-        col = col / (1.0 + col * .9);                 // 柔和壓縮高光
-        gl_FragColor = vec4(min(col, vec3(.55)), 1.0);
-      }` })));
-  const nbRT = new THREE.WebGLRenderTarget(16, 16); scene.background = nbRT.texture;
+        vec2 c = vUv - .5; float sc = .9 / uZoom;
+        vec3 col = vec3(0.0);
+        if (uWarp > .02) { for (int i = 0; i < 8; i++){ float f = 1.0 - float(i) * .028 * uWarp; col += S(.5 + c * sc * f + uOff); } col /= 8.0; }  // 曲速放射模糊
+        else col = S(.5 + c * sc + uOff);
+        gl_FragColor = vec4(col * uBright, 1.0);
+      }` }));
+  bgMesh.frustumCulled = false; bgMesh.renderOrder = -100; scene.add(bgMesh);
   const neb = {
     key: null, bright: .9, mixT: null,
-    set(side, k) { const d = NEBS[k], P = side === 'A' ? 'A' : 'B'; nbU['uC0' + P].value.set(d.c[0]); nbU['uC1' + P].value.set(d.c[1]); nbU['uC2' + P].value.set(d.c[2]); nbU['uS' + P].value.set(...d.s); nbU['uSt' + P].value.set(...d.st); },
     to(k, place) {
-      this.bright = { content: .72, agenda: .8, lock: .95 }[place] || 1.0;
+      this.bright = { content: .78, agenda: .85, lock: 1.0, panel: .95 }[place] || 1.0;
       if (k === this.key) return;
-      if (this.key) { this.set('A', this.key); nbU.uMix.value = 0; this.mixT = performance.now(); } else nbU.uMix.value = 1;
-      this.set('B', k); this.key = k;
+      const tex = nebGet(k, true).rt.texture;
+      if (this.key) { bgU.tA.value = bgU.tB.value; bgU.uMix.value = 0; this.mixT = performance.now(); } else { bgU.uMix.value = 1; }
+      bgU.tB.value = tex; if (!bgU.tA.value) bgU.tA.value = tex; this.key = k;
     },
   };
 
@@ -254,7 +264,7 @@
     rot = 0; nU.uRot.value = 0; nU.uCtr.value.set(cx, cy, cz); nU.uP.value = 0;
     tween = { t0: performance.now(), dur: changeShape ? 2900 : 1900, scatter: changeShape ? 16 : 3.5, dim };
     neb.to(key, placeKey);
-    if (changeShape) { warpT = .55; }
+    if (changeShape && curKey) { warpT = 1.15; }
     curKey = key; curPlace = placeKey;
     sTintT.set(key === 'common' ? '#cfe0ff' : PAL[key][3]);
   }
@@ -412,6 +422,135 @@
   const shards = new THREE.Points(shardG, new THREE.PointsMaterial({ color: C('#bfefff').multiplyScalar(2), size: .14, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
   shards.frustumCulled = false; cockpit.add(shards);
 
+  // ---------- 人物粒子拼圖：粒子從星雲深處旋入，拼出人物，最後換成真的圖片 ----------
+  scene.add(camera);
+  const PD = CAM_Z, NP = 26000;
+  const pg = new THREE.BufferGeometry();
+  const pGl = new Float32Array(NP * 3), pS = new Float32Array(NP * 3), pE = new Float32Array(NP * 3), pC = new Float32Array(NP * 3), pR = new Float32Array(NP), pZ = new Float32Array(NP), pDl = new Float32Array(NP);
+  [['position', pE, 3], ['aGlow', pGl, 3], ['aStart', pS, 3], ['aEnd', pE, 3], ['aCol', pC, 3], ['aR', pR, 1], ['aSize', pZ, 1], ['aDelay', pDl, 1]].forEach(([n, a, k]) => pg.setAttribute(n, new THREE.BufferAttribute(a, k)));
+  pg.setDrawRange(0, 0);
+  const pU = { uT: { value: 0 }, uDur: { value: 1.6 }, uFade: { value: 1 }, uPR: { value: 1 }, uGlow: { value: C('#ffffff') }, uD: { value: PD } };
+  const pPts = new THREE.Points(pg, new THREE.ShaderMaterial({ uniforms: pU, transparent: true, depthTest: false, depthWrite: false,
+    vertexShader: `attribute vec3 aStart, aEnd, aCol, aGlow; attribute float aR, aSize, aDelay; uniform float uT, uDur, uFade, uPR, uD; varying vec3 vC; varying float vA;
+      void main(){
+        float k = clamp((uT - aDelay) / uDur, 0.0, 1.0); float e = 1.0 - pow(1.0 - k, 3.0);
+        vec3 off = aStart - aEnd; float an = (1.0 - e) * (2.4 + aR * 2.6); float ca = cos(an), sa = sin(an);
+        vec3 pos = aEnd + vec3(mat2(ca, -sa, sa, ca) * off.xy * (1.0 - e), off.z * (1.0 - e) * (1.0 - e));
+        float fl = 1.0 - uFade; pos.xy += vec2(sin(aR * 91.0 + uT * 3.0), cos(aR * 67.0 + uT * 2.4)) * fl * .35;   // 淡出時微微散開
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0); gl_Position = projectionMatrix * mv;
+        gl_PointSize = aSize * uPR * (uD / -mv.z) * (1.0 + (1.0 - e) * 1.6);
+        vC = mix(aGlow * 1.25 + .08, aCol, smoothstep(.55, 1.0, e)) + aGlow * .5 * exp(-pow((e - .9) * 9.0, 2.0));
+        vA = smoothstep(0.0, .12, k) * uFade * (k >= 1.0 ? 1.0 : .85);
+      }`,
+    fragmentShader: `varying vec3 vC; varying float vA; void main(){ float r = length(gl_PointCoord - .5); if (r > .5) discard; gl_FragColor = vec4(vC, vA * smoothstep(.5, .28, r)); }` }));
+  pPts.frustumCulled = false; pPts.renderOrder = 50; const pGroup = new THREE.Group(); pGroup.add(pPts); camera.add(pGroup);
+  const sampCache = new Map();
+  function sampleImg(img, w, h, cap) {
+    const step = Math.max(1.15, Math.sqrt(w * h * .5 / cap)), cw = Math.max(8, Math.round(w / step)), ch = Math.max(8, Math.round(h / step));
+    const key = img.src.length + ':' + img.src.slice(-40) + ':' + cw + 'x' + ch;
+    if (!sampCache.has(key)) {
+      const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch; const g = cv.getContext('2d'); g.drawImage(img, 0, 0, cw, ch);
+      const d = g.getImageData(0, 0, cw, ch).data, pts = [];
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) { const i = (y * cw + x) * 4; if (d[i + 3] > 110) pts.push([(x + .5) / cw, (y + .5) / ch, d[i] / 255, d[i + 1] / 255, d[i + 2] / 255]); }
+      sampCache.set(key, pts);
+    }
+    let pts = sampCache.get(key);
+    if (pts.length > cap) { const a = pts.slice(); for (let i = 0; i < cap; i++) { const j = i + ((Math.random() * (a.length - i)) | 0); [a[i], a[j]] = [a[j], a[i]]; } pts = a.slice(0, cap); }
+    return { pts, size: step * 1.45 };
+  }
+  let por = null;
+  function portrait(items, onFormed) {
+    if (por && por.timer) clearTimeout(por.timer);
+    if (!items || !items.length) { if (por) por.fadeOut = true; return; }
+    const H = 2 * Math.tan(baseFov * Math.PI / 360) * PD, u = H / innerHeight, cap = Math.floor(NP / items.length);
+    let n = 0, maxDl = 0;
+    items.forEach((it, ii) => {
+      const r = it.rect; if (!r.width || !r.height) return;
+      const { pts, size } = sampleImg(it.img, r.width, r.height, cap); const glow = C(it.color || '#ffffff');
+      for (const p of pts) {
+        const sx = r.left + p[0] * r.width, sy = r.top + p[1] * r.height, j = n * 3;
+        const ex = (sx - innerWidth / 2) * u, ey = (innerHeight / 2 - sy) * u;
+        pE[j] = ex; pE[j + 1] = ey; pE[j + 2] = -PD;
+        const a = Math.random() * 6.283, rr = rand(6, 22);
+        pS[j] = ex + Math.cos(a) * rr; pS[j + 1] = ey + Math.sin(a) * rr * .8; pS[j + 2] = -PD - rand(8, 70);
+        pC[j] = p[2] * .93; pC[j + 1] = p[3] * .93; pC[j + 2] = p[4] * .93; pGl[j] = glow.r; pGl[j + 1] = glow.g; pGl[j + 2] = glow.b;
+        pR[n] = Math.random(); pZ[n] = size * rand(.95, 1.15);
+        pDl[n] = ii * .16 + p[1] * .42 + pR[n] * .38; maxDl = Math.max(maxDl, pDl[n]);
+        n++; if (n >= NP) return;
+      }
+    });
+    ['position', 'aGlow', 'aStart', 'aEnd', 'aCol', 'aR', 'aSize', 'aDelay'].forEach(k => pg.getAttribute(k).needsUpdate = true);
+    pg.setDrawRange(0, n);
+    pU.uDur.value = 1.55; pU.uFade.value = 1; pU.uT.value = 0;
+    por = { t0: performance.now(), formAt: (maxDl + pU.uDur.value) * 1000, onFormed, formed: false, fadeOut: false };
+  }
+  function updatePortrait(now, dt) {
+    pU.uPR.value = renderer.getPixelRatio();
+    const s = Math.tan(camera.fov * Math.PI / 360) / Math.tan(baseFov * Math.PI / 360); pGroup.scale.set(s, s, 1);
+    if (!por) { pPts.visible = false; return; }
+    pPts.visible = true; const el = now - por.t0; pU.uT.value = el / 1000;
+    if (!por.formed && el >= por.formAt) { por.formed = true; por.onFormed && por.onFormed(); por.fadeAt = now + 120; }
+    if (por.formed && now > por.fadeAt) por.fadeOut = true;
+    if (por.fadeOut) { pU.uFade.value = Math.max(0, pU.uFade.value - dt / .75); if (pU.uFade.value <= 0) { por = null; pg.setDrawRange(0, 0); } }
+  }
+
+  // ---------- 流星（短尾＋發光星頭） ----------
+  const CM = 3, CSEG = 12, cmPos = new Float32Array(CM * CSEG * 2 * 3), cmCol = new Float32Array(CM * CSEG * 2 * 3), comets = [];
+  const cmG = new THREE.BufferGeometry(); cmG.setAttribute('position', new THREE.BufferAttribute(cmPos, 3)); cmG.setAttribute('color', new THREE.BufferAttribute(cmCol, 3));
+  const cmLines = new THREE.LineSegments(cmG, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  cmLines.frustumCulled = false; scene.add(cmLines);
+  const chPos = new Float32Array(CM * 3), chCol = new Float32Array(CM * 3), chG = new THREE.BufferGeometry();
+  chG.setAttribute('position', new THREE.BufferAttribute(chPos, 3)); chG.setAttribute('aColor', new THREE.BufferAttribute(chCol, 3));
+  const cmHead = new THREE.Points(chG, new THREE.ShaderMaterial({ uniforms: { uScale }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute vec3 aColor; uniform float uScale; varying vec3 vC; void main(){ vC = aColor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = 9.0 * uScale / -mv.z * 6.0; }`,
+    fragmentShader: `varying vec3 vC; void main(){ float r = length(gl_PointCoord - .5); gl_FragColor = vec4(vC * (pow(max(0.0, 1.0 - r * 2.0), 3.0) * 1.6), 1.0); }` }));
+  cmHead.frustumCulled = false; scene.add(cmHead);
+  let nextComet = performance.now() + 2500;
+  function updateComets(now, dt) {
+    if (now > nextComet && comets.length < CM && mode === 'deck') {
+      nextComet = now + rand(2500, 7000); const sgn = Math.random() < .5 ? -1 : 1, sp = rand(45, 75), an = rand(.25, .6);
+      comets.push({ x: -sgn * rand(25, 50), y: rand(6, 24), z: rand(-110, -70), vx: sgn * Math.cos(an) * sp, vy: -Math.sin(an) * sp, t: 0, life: rand(.9, 1.5), len: rand(7, 12),
+        c: C(curKey && curKey !== 'common' ? PAL[curKey][3] : '#d8e6ff') });
+    }
+    cmCol.fill(0); chCol.fill(0);
+    comets.forEach((cm, ci) => {
+      cm.t += dt; cm.x += cm.vx * dt; cm.y += cm.vy * dt;
+      const fade = Math.min(1, cm.t * 5) * Math.max(0, 1 - Math.max(0, cm.t - cm.life * .55) / (cm.life * .45));
+      const sp = Math.hypot(cm.vx, cm.vy), ux = cm.vx / sp, uy = cm.vy / sp;
+      for (let i = 0; i < CSEG; i++) { const f0 = i / CSEG, f1 = (i + 1) / CSEG, j = (ci * CSEG + i) * 6;
+        cmPos[j] = cm.x - ux * cm.len * f0; cmPos[j + 1] = cm.y - uy * cm.len * f0; cmPos[j + 2] = cm.z;
+        cmPos[j + 3] = cm.x - ux * cm.len * f1; cmPos[j + 4] = cm.y - uy * cm.len * f1; cmPos[j + 5] = cm.z;
+        const k0 = Math.pow(1 - f0, 2) * fade * 1.4, k1 = Math.pow(1 - f1, 2) * fade * 1.4;
+        cmCol.set([(cm.c.r * .5 + .5) * k0, (cm.c.g * .5 + .5) * k0, (cm.c.b * .5 + .5) * k0, (cm.c.r * .5 + .5) * k1, (cm.c.g * .5 + .5) * k1, (cm.c.b * .5 + .5) * k1], j); }
+      chPos.set([cm.x, cm.y, cm.z], ci * 3); chCol.set([(cm.c.r * .4 + .6) * fade, (cm.c.g * .4 + .6) * fade, (cm.c.b * .4 + .6) * fade], ci * 3);
+    });
+    for (let i = comets.length - 1; i >= 0; i--) if (comets[i].t > comets[i].life) comets.splice(i, 1);
+    cmG.attributes.position.needsUpdate = true; cmG.attributes.color.needsUpdate = true; chG.attributes.position.needsUpdate = true; chG.attributes.aColor.needsUpdate = true;
+  }
+
+  // ---------- 游標星塵 ----------
+  const TN = 360, tPos = new Float32Array(TN * 3), tCol = new Float32Array(TN * 3), tSz = new Float32Array(TN), tP = [];
+  for (let i = 0; i < TN; i++) tP.push({ life: 0 });
+  const tG = new THREE.BufferGeometry(); tG.setAttribute('position', new THREE.BufferAttribute(tPos, 3)); tG.setAttribute('aColor', new THREE.BufferAttribute(tCol, 3)); tG.setAttribute('aSize', new THREE.BufferAttribute(tSz, 1));
+  const trail = new THREE.Points(tG, new THREE.ShaderMaterial({ uniforms: { uPR: pU.uPR }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `attribute vec3 aColor; attribute float aSize; uniform float uPR; varying vec3 vC; void main(){ vC = aColor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uPR; }`,
+    fragmentShader: `varying vec3 vC; void main(){ vec2 q = gl_PointCoord - .5; float r = length(q); float a = pow(max(0.0, 1.0 - r * 2.0), 2.0) + max(0.0, 1.0 - abs(q.x) * 16.0) * max(0.0, 1.0 - abs(q.y) * 2.4) * .6 + max(0.0, 1.0 - abs(q.y) * 16.0) * max(0.0, 1.0 - abs(q.x) * 2.4) * .6; gl_FragColor = vec4(vC * a, 1.0); }` }));
+  trail.frustumCulled = false; trail.renderOrder = 60; pGroup.add(trail);
+  let tHead = 0, lastPX = null, lastPY = null;
+  addEventListener('pointermove', e => {
+    if (lastPX !== null) { const dx = e.clientX - lastPX, dy = e.clientY - lastPY, dist = Math.hypot(dx, dy); const H = 2 * Math.tan(baseFov * Math.PI / 360) * PD, u = H / innerHeight;
+      const n = Math.min(6, Math.floor(dist / 9)); const col = C(curKey && curKey !== 'common' ? PAL[curKey][1] : '#b9d4ff');
+      for (let i = 0; i < n; i++) { const p = tP[tHead = (tHead + 1) % TN], f = Math.random(); const sx = lastPX + dx * f, sy = lastPY + dy * f;
+        p.x = (sx - innerWidth / 2) * u; p.y = (innerHeight / 2 - sy) * u; p.vx = rand(-.6, .6); p.vy = rand(-.9, .3); p.life = p.max = rand(.5, 1.1); p.s = rand(3, 9); p.c = Math.random() < .3 ? C('#ffffff') : col; } }
+    lastPX = e.clientX; lastPY = e.clientY;
+  });
+  function updateTrail(dt) {
+    for (let i = 0; i < TN; i++) { const p = tP[i], j = i * 3; if (p.life > 0) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy -= .4 * dt; }
+      const k = p.life > 0 ? p.life / p.max : 0; tPos[j] = p.x || 0; tPos[j + 1] = p.y || 0; tPos[j + 2] = -PD; tSz[i] = (p.s || 0) * (.4 + k * .6);
+      tCol[j] = p.c ? p.c.r * k * .9 : 0; tCol[j + 1] = p.c ? p.c.g * k * .9 : 0; tCol[j + 2] = p.c ? p.c.b * k * .9 : 0; }
+    tG.attributes.position.needsUpdate = true; tG.attributes.aColor.needsUpdate = true; tG.attributes.aSize.needsUpdate = true;
+  }
+
   // ---------- resize ----------
   let baseFov = 40;
   function resize() {
@@ -420,7 +559,7 @@
     camera.aspect = a; const visH = a >= 16 / 9 ? DESIGN_W / (16 / 9) : DESIGN_W / a;
     baseFov = 2 * Math.atan(visH / 2 / CAM_Z) * 180 / Math.PI; camera.fov = baseFov; camera.updateProjectionMatrix();
     uScale.value = 89 * Math.min(w / 1920, h / 1080) * pr;
-    nbRT.setSize(Math.max(320, Math.round(w / 2.5)), Math.max(180, Math.round(h / 2.5))); nbU.uAspect.value = a;
+    bgU.uAspect.value = a; fx.uniforms.uAspect.value = a;
   }
   addEventListener('resize', resize); resize();
   const mouse = { x: 0, y: 0, sx: 0, sy: 0 };
@@ -479,25 +618,29 @@
     camera.position.set(mouse.sx * par, -mouse.sy * par * .6, camZ); camera.lookAt(mouse.sx * par * .3, -mouse.sy * par * .2, camZ - 30);
     camera.fov = baseFov + fovAdd; camera.updateProjectionMatrix();
     bloom.strength = .85 + warp * .5;
-    nbU.uTime.value = T; nbU.uBright.value += (neb.bright - nbU.uBright.value) * (1 - Math.pow(.1, dt));
-    if (neb.mixT) { const k = Math.min(1, (now - neb.mixT) / 2800); nbU.uMix.value = k; if (k >= 1) neb.mixT = null; }
-    renderer.setRenderTarget(nbRT); renderer.render(nbScene, nbCam); renderer.setRenderTarget(null);
+    bgU.uBright.value += (neb.bright - bgU.uBright.value) * (1 - Math.pow(.1, dt));
+    if (neb.mixT) { const k = Math.min(1, (now - neb.mixT) / 2600); bgU.uMix.value = k; if (k >= 1) neb.mixT = null; }
+    bgU.uOff.value.set(Math.sin(T * .013) * .022 + mouse.sx * .018, Math.cos(T * .011) * .016 - mouse.sy * .012); bgU.uZoom.value = 1.0 + .035 * Math.sin(T * .021) + warp * .05; bgU.uWarp.value = Math.min(1, warp);
+    // 背景星雲貼圖：閒置時分條預先計算
+    for (const j of nebJobs) if (!j.done) { j.step(); break; }
+    updateFX(now, dt); updatePortrait(now, dt); updateComets(now, dt); updateTrail(dt);
     composer.render(); requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
 
   // 進場：駕駛艙外是共同星雲
   morphTo('common', 'lock'); cruiseT = 1.8;
-  setTimeout(() => ['liz', 'dianne', 'bella', 'sarah', 'peggy'].forEach((k, i) => setTimeout(() => getShape(k), 200 + i * 150)), 400);
+  setTimeout(() => ['liz', 'dianne', 'bella', 'sarah', 'peggy'].forEach((k, i) => setTimeout(() => { getShape(k); nebGet(k); }, 200 + i * 150)), 400);
 
   function setScene(fx) {
     const [kind, k] = fx.split(':');
     const key = k || 'common', place = kind;
+    shock();
     if (key === curKey && place === curPlace) return;
     morphTo(key, place);
   }
   function cockpitState(s) { // 'ok' / 'err' / 'idle'：控制台燈光顏色
     const l = cockpit.userData.panelLight; l.color.set(s === 'ok' ? 0x6dff9a : s === 'err' ? 0xff5a6a : 0x7fd8ff); l.intensity = s === 'idle' ? 1.4 : 3;
   }
-  window.VYScene = { setScene, flyOut, cockpitState };
+  window.VYScene = { setScene, flyOut, cockpitState, portrait, shock };
 })();

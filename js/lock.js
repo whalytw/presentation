@@ -20,7 +20,7 @@
     return JSON.parse(await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
   }
   const say = (t, cls) => { msg.textContent = t; msg.className = cls || ''; };
-  const primeMusic = () => { if (window.VYMusic && !window.VYMusic.started) window.VYMusic.start('common'); };
+  const primeMusic = () => { if (window.VYMusic && !window.VYMusic.started) window.VYMusic.start('open'); };
   const focus = () => { if (!done) input.focus({ preventScroll: true }); };
 
   async function pull() {

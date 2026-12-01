@@ -393,3 +393,23 @@ body.flash #flash { animation: flash .9s ease-out; }
 #lever.pulled .arm { animation: pullL .7s cubic-bezier(.3, 1.3, .5, 1); }
 @keyframes pullL { 0% { top: 6px; } 35% { top: 52px; } 55% { top: 52px; } 100% { top: 6px; } }
 #panel.granted #lever .arm { top: 52px; animation: none; } #panel.granted #lever .arm b { background: radial-gradient(circle at 35% 30%, #e0ffe8, #3dff86 45%, #0d7a3a); box-shadow: 0 0 22px rgba(61,255,134,.9); }
+
+/* ===== v5.3：粒子拼人物、逐字標題、卡片掃光與傾斜反光 ===== */
+.slide img.pfx { opacity: 0 !important; transform: none !important; transition: opacity .75s ease, filter .75s ease !important; }
+.slide.active img.pfx.formed { opacity: 1 !important; }
+.split.r { opacity: 1 !important; transform: none !important; filter: none !important; }
+.split .ch { display: inline-block; opacity: 0; transform: translateY(.45em) rotateX(-75deg) scale(1.15); filter: blur(10px); text-shadow: 0 0 24px var(--c, #fff);
+  transition: opacity .55s ease, transform .75s cubic-bezier(.2, 1.3, .4, 1), filter .55s ease, text-shadow 1.4s ease;
+  transition-delay: calc((var(--d, 0) * 1ms) + var(--ci) * 38ms); }
+.active .split .ch { opacity: 1; transform: none; filter: blur(0); text-shadow: 0 0 0 transparent; }
+.out .split .ch { opacity: 0; transform: translateY(-.3em) scale(.9); filter: blur(8px); transition-duration: .35s; transition-delay: 0ms; }
+.glass { overflow: hidden; }
+.glass .shine { position: absolute; inset: -2px; pointer-events: none; border-radius: inherit; background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.16) 48%, rgba(255,255,255,.04) 54%, transparent 64%);
+  background-size: 250% 100%; background-position: 120% 0; opacity: 0; }
+.active .glass .shine { animation: shine 1.5s cubic-bezier(.3, .6, .3, 1) forwards; animation-delay: calc(var(--d, 0) * 1ms + 650ms); }
+@keyframes shine { 0% { opacity: 1; background-position: 120% 0; } 100% { opacity: 1; background-position: -30% 0; } }
+.glass .glare { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; opacity: 0; transition: opacity .35s;
+  background: radial-gradient(circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--c) 30%, rgba(255,255,255,.16)), transparent 55%); mix-blend-mode: screen; }
+.glass.hov .glare { opacity: 1; }
+.glass.hov { box-shadow: 0 0 40px color-mix(in srgb, var(--c) 30%, transparent), 0 20px 50px rgba(0,0,0,.45); }
+:has(> .glass) { perspective: 1400px; }

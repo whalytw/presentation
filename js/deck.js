@@ -21,10 +21,10 @@
   // ---- 音樂控制 ----
   const mus = document.getElementById('mus'), trk = document.getElementById('trk'), vol = document.getElementById('vol');
   const M = () => window.VYMusic;
-  document.getElementById('musBtn').addEventListener('click', e => { e.stopPropagation(); if (M() && !M().started) M().start('common'); mus.classList.toggle('open'); });
+  document.getElementById('musBtn').addEventListener('click', e => { e.stopPropagation(); if (M() && !M().started) M().start(document.body.classList.contains('locked') ? 'open' : (M().current || 'common')); mus.classList.toggle('open'); });
   document.getElementById('nextBtn').addEventListener('click', e => { e.stopPropagation(); M() && M().next(); });
   document.getElementById('muteBtn').addEventListener('click', e => { e.stopPropagation(); toggleMute(); });
-  function toggleMute() { if (!M()) return; if (!M().started) M().start('common'); document.body.classList.toggle('muted', M().toggleMute()); }
+  function toggleMute() { if (!M()) return; if (!M().started) M().start(document.body.classList.contains('locked') ? 'open' : 'common'); document.body.classList.toggle('muted', M().toggleMute()); }
   vol.addEventListener('input', () => { M() && M().setVolume(vol.value / 100); vol.style.setProperty('--v', vol.value + '%'); });
   vol.style.setProperty('--v', vol.value + '%'); M() && M().setVolume(vol.value / 100);
   addEventListener('vy-track', e => { trk.textContent = e.detail.name; });
@@ -37,6 +37,37 @@
     Object.keys(THEME).forEach(k => THEME[k].name = data.names[k]);
     stage.insertAdjacentHTML('beforeend', data.slides.replace(/vyimg:([a-z_]+)/g, (_, f) => data.img[f]));
     const slides = Array.from(stage.querySelectorAll('.slide'));
+    const S = window.VYScene, PFX = !!(S && S.portrait);
+    // 人物圖：先由粒子拼出，再換成真的圖片
+    if (PFX) stage.querySelectorAll('img.pbody, img.cbody').forEach(im => im.classList.add('pfx'));
+    // 標題逐字飛入
+    function split(el) {
+      let i = 0; (function walk(n) { Array.from(n.childNodes).forEach(c => {
+        if (c.nodeType === 3) { const f = document.createDocumentFragment(); Array.from(c.textContent).forEach(ch => { if (/\s/.test(ch)) { f.appendChild(document.createTextNode(ch)); return; } const sp = document.createElement('span'); sp.className = 'ch'; sp.style.setProperty('--ci', i++); sp.textContent = ch; f.appendChild(sp); }); c.replaceWith(f); }
+        else if (c.nodeType === 1 && !c.classList.contains('ic')) walk(c); }); })(el);
+      el.classList.add('split');
+    }
+    stage.querySelectorAll('.pname, .ptitle, h2.title').forEach(split);
+    // 卡片：掃光 + 滑鼠 3D 傾斜反光
+    stage.querySelectorAll('.glass').forEach(g => { g.insertAdjacentHTML('beforeend', '<i class="shine"></i><i class="glare"></i>'); });
+    let tiltEl = null; const tilt = { x: 0, y: 0, tx: 0, ty: 0 };
+    addEventListener('pointermove', e => {
+      const g = e.target.closest && e.target.closest('.slide.active .glass');
+      if (g !== tiltEl) { if (tiltEl) { tiltEl.classList.remove('hov'); tiltEl.style.rotate = ''; } tiltEl = g; tilt.x = tilt.y = 0; if (g) g.classList.add('hov'); }
+      if (g) { const r = g.getBoundingClientRect(); const mx = (e.clientX - r.left) / r.width, my = (e.clientY - r.top) / r.height; tilt.tx = (mx - .5); tilt.ty = (my - .5); g.style.setProperty('--mx', (mx * 100) + '%'); g.style.setProperty('--my', (my * 100) + '%'); }
+    });
+    (function tl() { if (tiltEl) { tilt.x += (tilt.tx - tilt.x) * .15; tilt.y += (tilt.ty - tilt.y) * .15; const a = Math.hypot(tilt.x, tilt.y); tiltEl.style.rotate = a > .001 ? `${-tilt.y} ${tilt.x} 0 ${a * 14}deg` : ''; } requestAnimationFrame(tl); })();
+    let pfxTok = 0;
+    function portraitFX(cur) {
+      if (!PFX) return; const tok = ++pfxTok;
+      const imgs = Array.from(cur.querySelectorAll('img.pfx')); imgs.forEach(i => i.classList.remove('formed'));
+      if (!imgs.length) { S.portrait([]); return; }
+      requestAnimationFrame(() => { if (tok !== pfxTok) return;
+        const items = imgs.map(im => ({ img: im, rect: im.getBoundingClientRect(), color: getComputedStyle(im.closest('.cchar') || cur).getPropertyValue('--c').trim() }));
+        Promise.all(imgs.map(im => im.decode ? im.decode().catch(() => {}) : 0)).then(() => { if (tok !== pfxTok) return;
+          try { S.portrait(items, () => { if (tok === pfxTok) imgs.forEach(i => i.classList.add('formed')); }); } catch (err) { imgs.forEach(i => i.classList.add('formed')); } });
+      });
+    }
     const presenter = document.getElementById('presenter'), counter = document.getElementById('counter'), barFill = document.querySelector('#bar i');
     const notes = document.getElementById('notes'), notesBody = document.getElementById('notes-body');
     let idx = -1, section = null;
@@ -50,7 +81,7 @@
       const back = n < idx, prev = slides[idx], cur = slides[n];
       if (prev) { prev.classList.remove('active'); prev.classList.add('out'); setTimeout(() => prev.classList.remove('out'), 520); }
       cur.classList.toggle('back', back); void cur.offsetWidth; cur.classList.add('active'); idx = n;
-      window.VYScene && window.VYScene.setScene(cur.dataset.fx);
+      window.VYScene && window.VYScene.setScene(cur.dataset.fx); portraitFX(cur);
       const who = cur.dataset.who, t = THEME[who], cs = getComputedStyle(cur);
       stage.style.setProperty('--c', cs.getPropertyValue('--c')); stage.style.setProperty('--c2', cs.getPropertyValue('--c2'));
       document.documentElement.style.setProperty('--ui', cs.getPropertyValue('--c'));
